@@ -166,7 +166,7 @@ function route(keep) {
   document.querySelectorAll("nav a").forEach(a => a.getAttribute("href") === "#" + r ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current"));
   view.scrollTop = 0; view.style.overflowY = r === "watch" ? "hidden" : "auto"; ({watch:vWatch, train:vTrain, book:vBook}[r] || vToday)(keep);
 }
-addEventListener("hashchange", () => route());
+addEventListener("hashchange", () => { if (day) route(); });
 view.addEventListener("click", async e => {
   const b = e.target.closest("button,[data-go]"); if (!b) return; const D = b.dataset, sl = b.closest(".slide"), v = sl?.dataset.id && day.videos.find(x => x.id === sl.dataset.id);
   if (D.day) { day = await load(D.day); trainQ = null; route(); }
