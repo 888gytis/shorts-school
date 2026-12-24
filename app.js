@@ -1,11 +1,13 @@
 "use strict";
-// Progress is kept only in this browser (localStorage key ss1). Nothing is sent anywhere.
+// Progress is kept only in this browser (localStorage key ss1). It leaves the phone only when the person taps Send or Copy.
+const PER_DAY = 20, DUELS = 6, CARDS = 6; // about 15 minutes a day
+const REPORT = "https://github.com/888gytis/shorts-school-factory/issues/new"; // private: only the owner can open it
 const HOOKS = ["Curiosity gap", "Strange sight", "Promised result", "Bold claim", "That's so me", "Danger & stakes", "Emotion first", "Famous face"];
 const PLAN = ["Hooks", "Why people share", "Formats", "Story and endings", "Text and fonts", "Sound and music", "Editing and camera", "Platforms", "Finding ideas", "Test like a pro"];
 const HOOK_HELP = {"Curiosity gap":"A question is open. You stay for the answer.","Strange sight":"The picture looks wrong or new.","Promised result":"You see or hear what you will get.","Bold claim":"A strong sentence you want to check or fight.","That's so me":"You see your own life.","Danger & stakes":"Something bad could happen.","Emotion first":"A feeling comes before the facts.","Famous face":"You stop because you know the person."};
 const $ = (s, r = document) => r.querySelector(s), view = $("#view");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-let S = {guess:{}, seen:{}, saved:{}, cards:{}, duels:{}, done:{}};
+let S = {guess:{}, seen:{}, saved:{}, cards:{}, duels:{}, done:{}, use:{}};
 try { S = {...S, ...JSON.parse(localStorage.getItem("ss1") || "{}")}; } catch {}
 const save = () => { try { localStorage.setItem("ss1", JSON.stringify(S)); } catch {} };
 let days = [], day = null, all = {}, filter = "study", io = null, soundOn = false, timer = 0;
@@ -14,7 +16,14 @@ const today = () => new Date().toLocaleDateString("sv");
 const plus = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.toLocaleDateString("sv"); };
 const toast = t => { const e = $("#toast"); e.textContent = t; e.classList.add("on"); clearTimeout(toast.t); toast.t = setTimeout(() => e.classList.remove("on"), 2600); };
 const get = async p => { const r = await fetch(p, {cache:"no-cache"}); if (!r.ok) throw Error(r.status); return r.json(); };
-const load = async d => all[d] || (all[d] = await get(`data/${d}.json`));
+// Keep each day short. Older, longer days show their first videos plus anything already answered or saved.
+const trim = d => ({...d, videos:d.videos.filter((v, i) => i < PER_DAY || S.guess[v.id] || S.saved[v.id]), duels:d.duels.slice(0, DUELS)});
+const load = async d => all[d] || (all[d] = trim(await get(`data/${d}.json`)));
+const getDays = async () => (await get("data/index.json")).filter((d, i) => !i || d.date <= today()); // lessons may be published a day early
+// Learning time: counted while the page is open and a video plays or something was touched in the last minute.
+let touched = Date.now();
+["pointerdown", "scroll", "touchmove"].forEach(e => addEventListener(e, () => { touched = Date.now(); }, {capture:true, passive:true}));
+setInterval(() => { if (!document.hidden && day && (playing || Date.now() - touched < 6e4)) { S.use[today()] = (S.use[today()] || 0) + 10; save(); } }, 1e4);
 const mark = k => { (S.done[day.date] ||= {})[k] = 1; save(); };
 const isDone = k => !!S.done[day.date]?.[k];
 
@@ -29,10 +38,10 @@ function vToday() {
   <ol class="steps">
    ${row(isDone("lesson"), "Read the 3 rules", "2 minutes, right below", 'data-go="rules"')}
    ${row(sg >= st.length, "Study 10 videos", `Guess the hook, then see why it works. ${sg} of ${st.length} done`, 'href="#watch"')}
-   ${row(isDone("train"), "Train your eye", `10 duels${due ? ` and ${due} cards to review` : ""}`, 'href="#train"')}
+   ${row(isDone("train"), "Train your eye", `${day.duels.length} duels${due ? ` and ${Math.min(due, CARDS)} cards` : ""}`, 'href="#train"')}
    ${row(isDone("make"), "Make something small", esc(day.mission.time), 'data-go="make"')}
   </ol>
-  <p class="soft small" style="margin-top:14px">That is the 20% that teaches 80%. The other ${day.videos.length - st.length} videos are extra practice (${ag} of ${day.videos.length} done).</p>
+  <p class="soft small" style="margin-top:14px">That is the whole lesson, about 15 minutes. Want more? ${day.videos.length - st.length} extra videos are under All (${ag} of ${day.videos.length} done).</p>
   <h2 id="rules">The 3 rules</h2>${day.rules.map(r => `<div class="rule"><b>${esc(r[0])}</b>${esc(r[1])}</div>`).join("")}
   ${isDone("lesson") ? "" : `<button class="main" data-mark="lesson">I read it</button>`}
   <h2>What the data says</h2><p>${esc(day.finding)}</p><div class="box"><b>Trap of the day.</b> ${esc(day.trap)}</div>
@@ -79,7 +88,7 @@ function start(sl) {
   timer = setTimeout(() => { if (!playing) bare(); }, 6000);
   S.seen[v.id] = 1; save();
 }
-function stop() { clearTimeout(timer); if (cur) $(".vid", cur).innerHTML = `<span class="ph">Loading video…</span>`; cur = null; }
+function stop() { clearTimeout(timer); playing = false; if (cur) $(".vid", cur).innerHTML = `<span class="ph">Loading video…</span>`; cur = null; }
 function feedList() {
   if (filter === "study") return day.videos.filter(v => v.study);
   if (filter === "all") return day.videos;
@@ -119,7 +128,7 @@ const cardList = () => Object.values(all).flatMap(d => d.cards.map((c, i) => ({.
 const dueCards = () => cardList().filter(c => !S.cards[c.id] || S.cards[c.id].due <= today());
 let trainQ = null;
 function vTrain() {
-  if (!trainQ || trainQ.day !== day.date) trainQ = {day:day.date, i:0, ans:null, items:[...day.duels.map((d, i) => ({t:"duel", d, id:`${day.date}-${i}`})).filter(x => !(x.id in S.duels)), ...dueCards().slice(0, 15).map(c => ({t:"card", c, id:c.id}))]};
+  if (!trainQ || trainQ.day !== day.date) trainQ = {day:day.date, i:0, ans:null, items:[...day.duels.map((d, i) => ({t:"duel", d, id:`${day.date}-${i}`})).filter(x => !(x.id in S.duels)), ...dueCards().slice(0, CARDS).map(c => ({t:"card", c, id:c.id}))]};
   const q = trainQ.items[trainQ.i];
   if (!q) {
     mark("train"); const D = Object.values(S.duels), r = D.filter(Boolean).length, G = {};
@@ -128,7 +137,7 @@ function vTrain() {
     view.innerHTML = `<div class="page"><h1>Training done</h1><p class="lead">Cards you missed come back tomorrow. Cards you knew come back later, so they stay in your memory.</p>
     <h2>Your eye</h2><p>Duels: ${D.length ? `<b>${r} of ${D.length}</b> right. Guessing blindly gives half.` : "none yet."}</p><p>Hooks: ${tot[1] ? `<b>${tot[0]} of ${tot[1]}</b> the same as mine.` : "none yet. Go to Watch."}</p>
     ${weak ? `<div class="box"><b>Hardest for you: ${esc(weak[0])}.</b> ${esc(HOOK_HELP[weak[0]])}<p style="margin:12px 0 0"><button data-weak="${esc(weak[0])}">Practice this one</button></p></div>` : ""}
-    <h2>Make tomorrow fit you</h2><p>Copy your results and paste them to Claude in this project's chat. The next lesson can then aim at your weak spots.</p><button class="main" data-copy>Copy my results</button></div>`;
+    <h2>Make the next lesson fit you</h2><p>Claude can't see your answers until you send them. Tap Send, then the green button on GitHub. Only you can see that page.</p><div class="row"><a class="btn main" data-send href="${REPORT}?title=${encodeURIComponent("Results day " + day.num)}&body=${encodeURIComponent(report())}" target="_blank" rel="noopener">Send my results</a><button data-copy>Copy instead</button></div></div>`;
     return;
   }
   const n = trainQ.items.length, head = `<div class="meter"><i style="width:${100 * trainQ.i / n}%"></i></div><p class="soft">${trainQ.i + 1} of ${n}</p>`, a = trainQ.ans, next = `<button class="main" data-tnext>Next</button>`;
@@ -140,6 +149,21 @@ function vTrain() {
     view.innerHTML = `<div class="page">${head}<h1 style="font-size:26px">${esc(c.q)}</h1><div class="opts">${c.o.map((o, i) => `<button data-card="${i}" ${a != null ? "disabled" : ""} class="${a != null ? (i === c.a ? "right" : i === a ? "wrong" : "") : ""}">${esc(o)}</button>`).join("")}</div>${a != null ? `<div class="box">${esc(c.w)}</div>${next}` : ""}</div>`;
   }
   if (a != null) $("[data-tnext]").scrollIntoView({block:"nearest"});
+}
+
+// What Claude needs to aim the next lesson: time, amount, misses.
+function report() {
+  const G = {}, miss = {}, D = Object.values(all).sort((a, b) => a.num - b.num);
+  D.forEach(d => d.videos.forEach(x => { const g = S.guess[x.id]; if (!g) return; const k = G[x.hook] ||= [0, 0]; k[1]++; if (g === x.hook) k[0]++; else { const m = `${x.hook} (said ${g})`; miss[m] = (miss[m] || 0) + 1; } }));
+  const list = (o, f) => Object.entries(o).map(f).join(", ") || "none", du = Object.entries(S.duels);
+  return `Shorts School results, day ${day.num}
+Minutes per date: ${list(S.use, ([k, s]) => `${k} ${Math.round(s / 60)}`)}
+Per lesson: ${D.map(d => `day ${d.num}: opened ${d.videos.filter(v => S.seen[v.id]).length}, guessed ${d.videos.filter(v => S.guess[v.id]).length}, steps ${Object.keys(S.done[d.date] || {}).join("+") || "none"}`).join("; ")}
+Hooks right: ${list(G, ([k, g]) => `${k} ${g[0]}/${g[1]}`)}
+Hooks missed: ${Object.entries(miss).sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, n]) => `${k} x${n}`).join(", ") || "none"}
+Duels right: ${du.filter(x => x[1]).length}/${du.length}, missed: ${du.filter(x => !x[1]).map(x => x[0]).slice(-12).join(" ") || "none"}
+Cards to repeat: ${Object.entries(S.cards).filter(([, c]) => !c.box).map(([k]) => k).slice(-20).join(" ") || "none"}
+Saved: ${D.flatMap(d => d.videos).filter(x => S.saved[x.id]).map(x => x.url).slice(-10).join(" ") || "none"}`;
 }
 
 /* ---------- Playbook ---------- */
@@ -157,7 +181,7 @@ function vBook() {
    <li><b>Instagram</b>: its boss is widely quoted naming watch time, likes and sends per person reached. Sends help most with people who don't follow you. <a style="color:var(--ink)" href="https://creatorflow.so/blog/instagram-algorithm/" target="_blank" rel="noopener">Second-hand summary</a></li>
    <li>No platform publishes the exact formula. Anyone who sells you one is guessing.</li></ul></details>
   <details class="saved"><summary>Saved videos <span class="soft">${sv.length}</span></summary>${sv.length ? `<ul>${sv.map(v => `<li><a href="${esc(v.url)}" target="_blank" rel="noopener">${esc(v.by)}</a>: ${esc(v.steal)}</li>`).join("")}</ul>` : `<p class="soft">Tap Save under a video to keep it here.</p>`}</details>
-  <h2>How to read this</h2><p class="soft small">Views, shares and dates are real public numbers. "Their normal" is the middle value of that creator's last 15 to 20 videos. "Why it works" is a trained guess, not proof. Your progress stays in this browser, so always open the same bookmark.</p></div>`;
+  <h2>How to read this</h2><p class="soft small">Views, shares and dates are real public numbers. "Their normal" is the middle value of that creator's last 15 to 20 videos. "Why it works" is a trained guess, not proof. Your progress stays in this browser until you tap Send, so always open the same bookmark.</p></div>`;
 }
 
 /* ---------- Router and clicks ---------- */
@@ -187,16 +211,15 @@ view.addEventListener("click", async e => {
   else if ("tnext" in D) { trainQ.i++; trainQ.ans = null; view.scrollTop = 0; vTrain(); }
   else if (D.weak) { filter = D.weak; location.hash = "watch"; }
   else if ("copy" in D) {
-    const G = {}; Object.values(all).forEach(d => d.videos.forEach(x => { const g = S.guess[x.id]; if (g) { const k = G[x.hook] ||= [0, 0]; k[1]++; if (g === x.hook) k[0]++; } })); const du = Object.values(S.duels);
-    const t = `Shorts School results, day ${day.num}\nDuels: ${du.filter(Boolean).length}/${du.length}\nHooks: ${Object.entries(G).map(([k, g]) => `${k} ${g[0]}/${g[1]}`).join(", ") || "none"}\nSaved: ${Object.values(all).flatMap(d => d.videos).filter(x => S.saved[x.id]).map(x => x.url).join(" ") || "none"}\nMade something: ${Object.entries(S.done).filter(([, x]) => x.make).map(([d]) => d).join(", ") || "not yet"}`;
+    const t = report();
     try { await navigator.clipboard.writeText(t); toast("Copied. Paste it to Claude."); } catch { b.insertAdjacentHTML("afterend", `<textarea readonly style="width:100%;height:140px;margin-top:10px">${esc(t)}</textarea>`); }
   }
 });
 (async () => {
   try {
-    days = await get("data/index.json"); day = await load(days.at(-1).date);
+    days = await getDays(); day = await load(days.at(-1).date);
     route(); Promise.all(days.map(d => load(d.date).catch(() => 0))).then(() => { if (/^#(book)$/.test(location.hash)) route(); if (!location.hash || location.hash === "#today") vToday(); });
   } catch { view.innerHTML = `<div class="page"><h1>Could not load today's lesson</h1><p>Check your internet and try again.</p><button class="main" onclick="location.reload()">Try again</button></div>`; }
 })();
 // New day published while the page is open: offer it when the person comes back.
-document.addEventListener("visibilitychange", async () => { if (document.hidden) return cmd("pause"); try { const n = await get("data/index.json"); if (n.at(-1).date !== days.at(-1)?.date) location.reload(); } catch {} });
+document.addEventListener("visibilitychange", async () => { if (document.hidden) return cmd("pause"); try { const n = await getDays(); if (n.at(-1).date !== days.at(-1)?.date) location.reload(); } catch {} });
